@@ -2,7 +2,7 @@
   "name": "lsr/caching",
   "license": "MIT",
   "description": "Laser framework core - Cache",
-  "version": "0.3.6",
+  "version": "0.3.7",
   "repositories": [
     {
       "type": "composer",

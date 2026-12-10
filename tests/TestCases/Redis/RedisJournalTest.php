@@ -191,6 +191,17 @@ class RedisJournalTest extends TestCase
         $this->assertEquals(array_slice($data, 0, 3), $keys);
     }
 
+    public function test_rewrite_replaces_previous_tags_and_drops_emptied_tag_sets(): void {
+        $this->journal->write('rewrittenKey', [Cache::Tags => ['rewrite-old', 'rewrite-kept']]);
+        $this->journal->write('rewrittenKey', [Cache::Tags => ['rewrite-kept', 'rewrite-new']]);
+
+        self::assertSame(0, $this->redis->exists($this->tagKey('rewrite-old')));
+        self::assertSame(['rewrittenKey'], $this->redis->sMembers($this->tagKey('rewrite-kept')));
+        self::assertSame([], $this->journal->clean([Cache::Tags => ['rewrite-old']]));
+        self::assertSame(['rewrittenKey'], $this->journal->clean([Cache::Tags => ['rewrite-new']]));
+        self::assertSame(0, $this->redis->exists($this->tagKey('rewrite-kept')));
+    }
+
     private function createRedisConnection(): Redis {
         $redisHost = getenv('REDIS_HOST');
         if ( ! is_string($redisHost)) {

@@ -40,30 +40,29 @@ class RedisJournal implements Journal
      * @param  array{tags?:string[],priority?:float}  $dependencies
      */
     public function write(string $key, array $dependencies): void {
+        // Two round trips: read the key's current tags, then send every change in one pipeline.
+        // Redis deletes a set when its last member is removed, so emptied tag sets need no extra check.
         $reverseTagKey = $this->getKey(self::REVERSE_TAG_PREFIX . $key);
-        $tags = $this->redis->sMembers($reverseTagKey);
-        if (is_array($tags)) {
-            foreach ($tags as $tag) {
-                $tagKey = $this->getKey(self::TAG_PREFIX . $tag);
-                $this->redis->sRem($tagKey, $key);
-                if ($this->redis->sCard($tagKey) === 0) {
-                    $this->redis->del($tagKey);
-                }
-            }
+        $oldTags = $this->redis->sMembers($reverseTagKey);
+
+        $pipeline = $this->redis->multi(Redis::PIPELINE);
+        foreach (is_array($oldTags) ? $oldTags : [] as $tag) {
+            $pipeline->sRem($this->getKey(self::TAG_PREFIX . $tag), $key);
         }
-        $this->redis->del($reverseTagKey);
-        $this->redis->zRem($this->getKey(self::PRIORITY_KEY), $key);
+        $pipeline->del($reverseTagKey);
+        $pipeline->zRem($this->getKey(self::PRIORITY_KEY), $key);
 
         if ( ! empty($dependencies[Cache::Tags])) {
             foreach ($dependencies[Cache::Tags] as $tag) {
-                $this->redis->sAdd($this->getKey(self::TAG_PREFIX . $tag), $key);
+                $pipeline->sAdd($this->getKey(self::TAG_PREFIX . $tag), $key);
             }
-            $this->redis->sAddArray($reverseTagKey, $dependencies[Cache::Tags]);
+            $pipeline->sAddArray($reverseTagKey, $dependencies[Cache::Tags]);
         }
 
         if ( ! empty($dependencies[Cache::Priority])) {
-            $this->redis->zAdd($this->getKey(self::PRIORITY_KEY), $dependencies[Cache::Priority], $key);
+            $pipeline->zAdd($this->getKey(self::PRIORITY_KEY), $dependencies[Cache::Priority], $key);
         }
+        $pipeline->exec();
     }
 
     /**
@@ -103,22 +102,31 @@ class RedisJournal implements Journal
             $keys = array_unique(array_merge($keys, $priorityKeys));
         }
 
-        foreach ($keys as $key) {
-            $reverseTagKey = $this->getKey(self::REVERSE_TAG_PREFIX . $key);
-            $tags = $this->redis->sMembers($reverseTagKey);
-            if (is_array($tags)) {
-                foreach ($tags as $tag) {
-                    $tagKey = $this->getKey(self::TAG_PREFIX . $tag);
-                    $this->redis->sRem($tagKey, $key);
-                    if ($this->redis->sCard($tagKey) === 0) {
-                        $this->redis->del($tagKey);
-                    }
-                }
-            }
-
-            $this->redis->del($reverseTagKey);
-            $this->redis->zRem($this->getKey(self::PRIORITY_KEY), $key);
+        if ($keys === []) {
+            return $keys;
         }
+
+        // Read the tags of all matched keys in one pipeline, then remove every dependency in another.
+        $reverseTagKeys = [];
+        $pipeline = $this->redis->multi(Redis::PIPELINE);
+        foreach ($keys as $key) {
+            $reverseTagKeys[$key] = $this->getKey(self::REVERSE_TAG_PREFIX . $key);
+            $pipeline->sMembers($reverseTagKeys[$key]);
+        }
+        $tagsByKey = $pipeline->exec();
+
+        $pipeline = $this->redis->multi(Redis::PIPELINE);
+        $i = 0;
+        foreach ($reverseTagKeys as $key => $reverseTagKey) {
+            $tags = is_array($tagsByKey) ? ($tagsByKey[$i] ?? []) : [];
+            $i++;
+            foreach (is_array($tags) ? $tags : [] as $tag) {
+                $pipeline->sRem($this->getKey(self::TAG_PREFIX . $tag), $key);
+            }
+            $pipeline->del($reverseTagKey);
+            $pipeline->zRem($this->getKey(self::PRIORITY_KEY), $key);
+        }
+        $pipeline->exec();
 
         return $keys;
     }

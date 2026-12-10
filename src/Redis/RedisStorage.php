@@ -134,12 +134,15 @@ class RedisStorage implements Storage, BulkReader
             $this->journal->write($key, $dependencies);
         }
 
+        // Value and key index in one round trip.
+        $pipeline = $this->redis->multi(Redis::PIPELINE);
         if ($expire > 0) {
-            $this->redis->setex($key, $expire, ($this->serialize)($meta));
+            $pipeline->setex($key, $expire, ($this->serialize)($meta));
         } else {
-            $this->redis->set($key, ($this->serialize)($meta));
+            $pipeline->set($key, ($this->serialize)($meta));
         }
-        $this->redis->sAdd($this->keyIndex, $key);
+        $pipeline->sAdd($this->keyIndex, $key);
+        $pipeline->exec();
     }
 
     /**
@@ -147,8 +150,10 @@ class RedisStorage implements Storage, BulkReader
      */
     public function remove(string $key): void {
         $key = urlencode($this->prefix . $key);
-        $this->redis->del($key);
-        $this->redis->sRem($this->keyIndex, $key);
+        $this->redis->multi(Redis::PIPELINE)
+            ->del($key)
+            ->sRem($this->keyIndex, $key)
+            ->exec();
     }
 
     /**
@@ -173,8 +178,10 @@ class RedisStorage implements Storage, BulkReader
         if ($this->journal) {
             $keys = $this->journal->clean($conditions);
             if ($keys) {
-                $this->redis->del(...$keys);
-                $this->redis->sRem($this->keyIndex, ...$keys);
+                $this->redis->multi(Redis::PIPELINE)
+                    ->del(...$keys)
+                    ->sRem($this->keyIndex, ...$keys)
+                    ->exec();
             }
         }
     }

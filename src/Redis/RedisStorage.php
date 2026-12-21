@@ -134,12 +134,16 @@ class RedisStorage implements Storage, BulkReader
             $this->journal->write($key, $dependencies);
         }
 
+        // Serialize before the pipeline opens: serializing a model runs its lazy loaders, which may read this cache,
+        // and a read issued while the connection is in pipeline mode returns the Redis object instead of the value.
+        $payload = ($this->serialize)($meta);
+
         // Value and key index in one round trip.
         $pipeline = $this->redis->multi(Redis::PIPELINE);
         if ($expire > 0) {
-            $pipeline->setex($key, $expire, ($this->serialize)($meta));
+            $pipeline->setex($key, $expire, $payload);
         } else {
-            $pipeline->set($key, ($this->serialize)($meta));
+            $pipeline->set($key, $payload);
         }
         $pipeline->sAdd($this->keyIndex, $key);
         $pipeline->exec();

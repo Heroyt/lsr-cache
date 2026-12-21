@@ -57,6 +57,20 @@ class RedisStorageTest extends TestCase
         );
     }
 
+    public function test_serializing_a_value_that_reads_the_cache_does_not_break_the_write(): void {
+        $cache = new Cache($this->storage);
+        $cache->save('inner', 'inner value');
+
+        // Serializing the value reads the cache, as a model with a lazy relation does while it is being cached.
+        $value = new CacheReadingValue($cache);
+
+        $this->storage->write('outer', $value, []);
+
+        self::assertSame(Redis::ATOMIC, $this->redis->getMode());
+        self::assertSame('inner value', $cache->load('inner'));
+        self::assertNotNull($this->storage->read('outer'));
+    }
+
     public function test_remove(): void {
         $value = ($this->serialize)(['data' => 'value']);
         $this->redis->set($this->storageKey('test-remove'), $value);
@@ -239,5 +253,27 @@ class RedisStorageTest extends TestCase
 
     private function storageKey(string $key): string {
         return urlencode($this->namespace . $key);
+    }
+}
+
+/**
+ * A value whose serialization reads the cache, like a model whose lazy relation loader runs while it is serialized.
+ */
+final class CacheReadingValue
+{
+    public function __construct(private readonly Cache $cache) {
+    }
+
+    /**
+     * @return array{inner: mixed}
+     */
+    public function __serialize(): array {
+        return ['inner' => $this->cache->load('inner')];
+    }
+
+    /**
+     * @param array{inner: mixed} $data
+     */
+    public function __unserialize(array $data): void {
     }
 }
